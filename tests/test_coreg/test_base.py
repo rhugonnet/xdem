@@ -7,7 +7,9 @@ import re
 import sys
 import warnings
 from typing import Any, Callable, Iterable, Literal, Mapping
+
 from unittest.mock import patch
+
 
 import geopandas as gpd
 import geoutils as gu
@@ -21,7 +23,7 @@ from geoutils.raster import RasterType
 import xdem
 from xdem import coreg, examples
 from xdem._typing import NDArrayf
-from xdem.coreg.base import Coreg, dict_key_to_str
+from xdem.coreg.base import Coreg, dict_key_to_str, validate_typed_dict
 
 
 def load_examples() -> tuple[RasterType, RasterType, Vector]:
@@ -832,6 +834,50 @@ class TestCoregClass:
         )
 
         assert np.array_equal(dem_arr, dem_arr2_fixed)
+
+    def test_inputs_param_method(self) -> None:
+
+        class Test_Dict:
+            test_str: str
+            test_float: float
+            test_int: int
+            test_ndarray: np.ndarray  # type: ignore
+            test_NDArrayf: NDArrayf
+            test_Generator: np.random.Generator
+            test_literal: Literal["point-to-point", "point-to-plane"]
+            test_list: list[str]
+            test_dataframe: pd.DataFrame
+            test_bool: bool
+            test_tuple: tuple[int, int]
+            test_fun: Callable[[NDArrayf], np.floating[Any]]
+            test_iterable: Iterable[int]
+            test_union: int | str
+            test_union_none: int | None
+
+        test_values: dict[str, Any] = {
+            "test_str": [["abc"], [2, None]],
+            "test_float": [[0.1, np.float64(1.0)], ["a", 1]],
+            "test_int": [[2], ["abc", 1.5]],
+            "test_ndarray": [[[1, 2, 3.0], np.array([1.0, 2.0])], ["a", 1, [1.0, "a"]]],
+            "test_NDArrayf": [[[1.0, 2.0, 3.0], np.array([1.0, 2.0])], ["a", 1, [1.0, "a"]]],
+            "test_Generator": [[np.random.default_rng(12345)], ["1"]],
+            "test_literal": [["point-to-point"], ["a", 2, None]],
+            "test_list": [[["abc", "abc"]], ["a", 1, [1, 2]]],
+            "test_dataframe": [[pd.DataFrame()], ["a"]],
+            "test_bool": [[True], [1, 0.1, "a"]],
+            "test_tuple": [[(1, 1)], [1, 0.1, "a", (1.1, 1.1)]],
+            "test_fun": [[np.mean], [1, 0.1, "a"]],
+            "test_iterable": [[iter([1, 2])], [1, (1.1, 1.1), iter([1.1, 2.1])]],
+            "test_union": [[1, "a"], [1.5]],
+            "test_union_none": [[1, None], [1.5]],
+        }
+
+        for key, values in test_values.items():
+            for value in values[0]:
+                assert validate_typed_dict({key: value}, Test_Dict)
+            for value in values[1]:
+                with pytest.raises(TypeError, match="invalid, must be"):
+                    assert not validate_typed_dict({key: value}, Test_Dict)
 
 
 class TestCoregClassChunked:

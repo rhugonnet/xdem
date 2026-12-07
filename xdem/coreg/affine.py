@@ -3372,6 +3372,8 @@ def _dh_minimize_fit(
     """
     # Define partial function
     loss_func = params_fit_or_bin["fit_loss_func"]
+    if not callable(loss_func):
+        raise TypeError("DhMinimize requires a callable fit_loss_func.")
     fit_minimizer = params_fit_or_bin["fit_minimizer"]
     assert callable(fit_minimizer)
 
@@ -6969,7 +6971,7 @@ class AffineCoreg(Coreg):
                 and (len(initial_shift) == 2 or len(initial_shift) == 3)
                 and all(isinstance(val, (float, int)) for val in initial_shift)
             ):
-                raise ValueError("Argument `initial_shift` must be a tuple of exactly two or three numerical values.")
+                raise TypeError("Argument `initial_shift` must be a tuple of exactly two or three numerical values.")
 
             if len(initial_shift) == 2:
                 initial_shift += (0,)

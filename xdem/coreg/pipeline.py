@@ -161,6 +161,9 @@ class CoregPipeline(Coreg):
                 "instantiation, e.g. {}(bias_var_names=['slope']).".format(coreg.__class__.__name__)
             )
 
+        if var_names is None:
+            return {}
+
         # Raise error if the variables explicitly assigned don't match the ones passed in bias_vars
         if not all(n in bias_vars.keys() for n in var_names):
             raise ValueError(
