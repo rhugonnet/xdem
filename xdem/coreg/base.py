@@ -126,6 +126,8 @@ dict_key_to_str = {
     "apply_vshift": "Vertical shift activated",
     "min_slope": "Minimum terrain slope (degrees)",
     "centroid": "Centroid found for affine rotation",
+    "block_size_fit": "Block size fit",
+    "block_size_apply": "Block size apply",
     "shift_x": "Eastward shift estimated (georeferenced unit)",
     "shift_y": "Northward shift estimated (georeferenced unit)",
     "shift_z": "Vertical shift estimated (elevation unit)",
@@ -1156,6 +1158,41 @@ class InAffineDict(TypedDict, total=False):
     anisotropic: Literal["xy_vs_z", "per_axis"] | None
 
 
+class InBlockwiseDict(TypedDict, total=False):
+    """Block sizes used for blockwise coregistration."""
+
+    block_size_fit: int
+    block_size_apply: int
+
+
+class BlockOutputDict(TypedDict):
+    """Fit location and outputs of one block."""
+
+    index: tuple[int, int]
+    center: tuple[float, float]
+    outputs: OutputCoregDict
+
+
+class InputCoregDict(TypedDict, total=False):
+    random: InRandomDict
+    fitorbin: InFitOrBinDict
+    iterative: InIterativeDict
+    specific: InSpecificDict
+    affine: InAffineDict
+    blockwise: InBlockwiseDict
+    steps: list[InputCoregDict]  # recursive inputs for pipeline
+
+
+class OutputCoregDict(TypedDict, total=False):
+    random: OutRandomDict
+    fitorbin: OutFitOrBinDict
+    iterative: OutIterativeDict
+    specific: OutSpecificDict
+    affine: OutAffineDict
+    steps: list[OutputCoregDict]  # recursive inputs for pipeline
+    blocks: list[BlockOutputDict]  # blockwise output
+
+
 class OutAffineDict(TypedDict, total=False):
     """Keys and types of outputs associated with affine methods."""
 
@@ -1169,22 +1206,6 @@ class OutAffineDict(TypedDict, total=False):
     shift_z: float
 
 
-class InputCoregDict(TypedDict, total=False):
-    random: InRandomDict
-    fitorbin: InFitOrBinDict
-    iterative: InIterativeDict
-    specific: InSpecificDict
-    affine: InAffineDict
-
-
-class OutputCoregDict(TypedDict, total=False):
-    random: OutRandomDict
-    fitorbin: OutFitOrBinDict
-    iterative: OutIterativeDict
-    specific: OutSpecificDict
-    affine: OutAffineDict
-
-
 class CoregDict(TypedDict, total=False):
     """
     Defining the type of each possible key in the metadata dictionary of Coreg classes.
@@ -1196,11 +1217,6 @@ class CoregDict(TypedDict, total=False):
     # For a classic coregistration
     inputs: InputCoregDict
     outputs: OutputCoregDict
-
-    # For pipelines and blocks
-    # TODO: Move out to separate TypedDict?
-    step_meta: list[Any]
-    pipeline: list[Any]
 
 
 CoregType = TypeVar("CoregType", bound="Coreg")
@@ -1243,7 +1259,7 @@ class Coreg:
 
             # First, we get the typed dictionary keys ("random", "fitorbin", etc),
             # this is a typing class so requires to get its keys in __annotations__
-            list_input_levels = list(InputCoregDict.__annotations__.keys())
+            list_input_levels = [key for key in InputCoregDict.__annotations__ if key not in ("steps", "blockwise")]
             # Then the list of keys per level, getting the nested class value for each key (via __forward_arg__)
             keys_per_level = [
                 list(globals()[InputCoregDict.__annotations__[lv].__forward_arg__].__annotations__.keys())
@@ -1337,19 +1353,9 @@ class Coreg:
     def info(self, as_str: bool = False) -> None | str:
         """Summarize information about this coregistration."""
 
-        # Define max tabulation: longest name + 2 spaces
-        tab = np.max([len(v) for v in dict_key_to_str.values()]) + 2
+        tab = np.max([len(v) for v in dict_key_to_str.values()]) + 4
 
-        # Get list of existing deepest level keys in this coreg metadata
-        def recursive_items(dictionary: Mapping[str, Any]) -> Iterable[tuple[str, Any]]:
-            for key, value in dictionary.items():
-                if type(value) is dict:
-                    yield from recursive_items(value)
-                else:
-                    yield (key, value)
-
-        existing_deep_keys = [k for k, v in recursive_items(self._meta)]
-
+        # Formatting function for key values, rounding up digits for numbers and returning function names
         # Formatting function for key values, rounding up digits for numbers and returning function names
         def format_coregdict_values(val: Any, tab: int) -> str:
             """
@@ -1392,7 +1398,95 @@ class Coreg:
             "affine": "Affine",
             "iterative": "Iterative",
             "specific": "Specific",
+            "blockwise": "Blockwise",
         }
+
+        def format_metadata(metadata: Mapping[str, Any], indent: int = 2) -> list[str]:
+            lines = []
+            for key, value in metadata.items():
+                label = sublevels.get(key, dict_key_to_str.get(key, key))
+                if key == "steps":
+                    for index, step in enumerate(value):
+                        lines.append(f"{' ' * indent}Step {index}\n")
+                        lines.extend(format_metadata(step, indent + 2))
+                elif key == "blocks":
+                    table_keys = (
+                        ("affine", "shift_x"),
+                        ("affine", "shift_y"),
+                        ("affine", "shift_z"),
+                        ("random", "subsample_final"),
+                    )
+                    columns = []
+                    rows = []
+                    details = []
+                    for block in value:
+                        tables = {}
+                        expicite_lines = {}
+                        outputs = block["outputs"]
+                        for category, name in table_keys:
+                            category_values = outputs.get(category, {})
+                            if name in category_values:
+                                column = (category, name)
+                                tables[column] = (
+                                    f"{category_values[name]:.3f}"
+                                    if isinstance(category_values[name], (float, np.floating))
+                                    else str(category_values[name])
+                                )
+                                if column not in columns:
+                                    columns.append(column)
+                        for category, category_values in outputs.items():
+                            if isinstance(category_values, Mapping):
+                                other_values = {
+                                    name: result
+                                    for name, result in category_values.items()
+                                    if (category, name) not in table_keys
+                                }
+                                if other_values:
+                                    expicite_lines[category] = other_values
+                            else:
+                                expicite_lines[category] = category_values
+
+                        row, col = block["index"]
+                        rows.append((f"{row}_{col}", tables))
+                        if expicite_lines:
+                            details.append(
+                                f"{' ' * indent}Block {block['index']}\n"
+                                + f"{' ' * (indent + 2)}Center:".ljust(tab)
+                                + f"{tuple(float(coord) for coord in block['center'])}\n"
+                            )
+                            details.extend(format_metadata(expicite_lines, indent + 2))
+                    if columns:
+                        columns = [column for column in table_keys if column in columns]
+                        lines.append(f"{' ' * indent}Affine\n")
+                        for _, name in columns:
+                            lines.append(
+                                f"{' ' * (indent + 2)}{name}:".ljust(tab) + dict_key_to_str.get(name, name) + "\n"
+                            )
+                        widths = [
+                            max(len(column[1]), *(len(row.get(column, "nan")) for _, row in rows)) for column in columns
+                        ]
+                        label_width = max(tab, max(len(r) + indent + 5 for r, _ in rows))
+                        lines.append(
+                            f"{' ' * (indent + 2)}Blocks".ljust(label_width)
+                            + ", ".join(column[1].rjust(width) for column, width in zip(columns, widths))
+                            + "\n"
+                        )
+                        for r, row in rows:
+                            lines.append(
+                                f"{' ' * (indent + 4)}{r}:".ljust(label_width)
+                                + ", ".join(
+                                    row.get(column, "nan").rjust(width) for column, width in zip(columns, widths)
+                                )
+                                + "\n"
+                            )
+                    lines.extend(details)
+                elif isinstance(value, Mapping):
+                    if value:
+                        lines.append(f"{' ' * indent}{label}\n")
+                        lines.extend(format_metadata(value, indent + 2))
+                else:
+                    lines.append(f"{' ' * indent}{label}:".ljust(tab) + f"{format_coregdict_values(value, tab)}\n")
+            return lines
 
         header_str = [
             "Generic coregistration information \n",
@@ -1405,37 +1499,15 @@ class Coreg:
         inputs_str = [
             "Inputs\n",
         ]
-        for lk, lv in sublevels.items():
-            if lk in self._meta["inputs"].keys():
-                existing_level_keys = [
-                    (k, v)
-                    for k, v in self._meta["inputs"][lk].items()  # type: ignore
-                    if k in existing_deep_keys
-                ]
-                if len(existing_level_keys) > 0:
-                    inputs_str += [f"  {lv}\n"]
-                    inputs_str += [
-                        f"    {dict_key_to_str[k]}:".ljust(tab) + f"{format_coregdict_values(v, tab)}\n"
-                        for k, v in existing_level_keys
-                    ]
+        metadata = self.meta
+        inputs_str.extend(format_metadata(metadata["inputs"]))
 
         # And for outputs
         outputs_str = ["Outputs\n"]
+
         # If dict not empty
-        if self._meta["outputs"]:
-            for lk, lv in sublevels.items():
-                if lk in self._meta["outputs"].keys():
-                    existing_level_keys = [
-                        (k, v)
-                        for k, v in self._meta["outputs"][lk].items()  # type: ignore
-                        if k in existing_deep_keys
-                    ]
-                    if len(existing_level_keys) > 0:
-                        outputs_str += [f"  {lv}\n"]
-                        outputs_str += [
-                            f"    {dict_key_to_str[k]}:".ljust(tab) + f"{format_coregdict_values(v, tab)}\n"
-                            for k, v in existing_level_keys
-                        ]
+        if metadata["outputs"]:
+            outputs_str.extend(format_metadata(metadata["outputs"]))
         elif not self._fit_called:
             outputs_str += ["  None yet (fit not called)"]
         # Not sure this case can happen, but just in case
